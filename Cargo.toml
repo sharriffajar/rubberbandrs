@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/rubberbandrs",
+    "crates/rubberbandrs-core",
+    "crates/rubberbandrs-capi",
+    "crates/rubberbandrs-diff-test",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+rust-version = "1.78"
+repository = "https://github.com/sharriffajar/rubberbandrs"
+homepage = "https://nvm.web.id/rubberbandrs/"
+keywords = ["rubberband", "timestretch", "pitchshift", "audio", "ffmpeg"]
+categories = ["multimedia::audio"]
+
+[workspace.dependencies]
+rubberbandrs-core = { path = "crates/rubberbandrs-core", version = "0.1.0" }

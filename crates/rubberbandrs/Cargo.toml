@@ -1,0 +1,10 @@
+[package]
+name = "rubberbandrs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Pure-Rust drop-in librubberband time-stretch and pitch-shift facade"
+
+[dependencies]
+rubberbandrs-core.workspace = true

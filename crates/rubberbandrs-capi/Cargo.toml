@@ -1,0 +1,14 @@
+[package]
+name = "rubberbandrs-capi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Drop-in librubberband.so.2 C ABI layer for rubberbandrs"
+
+[lib]
+name = "rubberband"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rubberbandrs-core.workspace = true

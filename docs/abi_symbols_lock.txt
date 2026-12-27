@@ -1,0 +1,45 @@
+# Audited librubberband C ABI symbols (target SONAME: librubberband.so.2)
+# Reference: /lib/x86_64-linux-gnu/librubberband.so.2 (system librubberband)
+# System DT_NEEDED: libfftw3.so.3, libsamplerate.so.0, libstdc++.so.6, libm.so.6, libgcc_s.so.1, libc.so.6
+# Primary consumers: FFmpeg libavfilter/af_rubberband.c (--enable-librubberband), DAWs, video speed-rampers
+
+## Lifecycle & reset
+rubberband_new
+rubberband_delete
+rubberband_reset
+rubberband_get_engine_version
+rubberband_get_channel_count
+
+## Study & real-time processing
+rubberband_study
+rubberband_process
+rubberband_available
+rubberband_retrieve
+rubberband_get_samples_required
+rubberband_get_latency
+rubberband_get_start_delay
+rubberband_get_preferred_start_pad
+rubberband_calculate_stretch
+
+## Ratio & pitch control
+rubberband_set_time_ratio
+rubberband_get_time_ratio
+rubberband_set_pitch_scale
+rubberband_get_pitch_scale
+rubberband_set_formant_scale
+rubberband_get_formant_scale
+rubberband_set_expected_input_duration
+rubberband_set_max_process_size
+rubberband_get_process_size_limit
+rubberband_set_key_frame_map
+
+## Quality & DSP options
+rubberband_set_transients_option
+rubberband_set_detector_option
+rubberband_set_phase_option
+rubberband_set_formant_option
+rubberband_set_pitch_option
+
+## Logging / debug
+rubberband_set_debug_level
+rubberband_set_default_debug_level
