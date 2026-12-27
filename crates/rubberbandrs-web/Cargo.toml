@@ -1,0 +1,14 @@
+[package]
+name = "rubberbandrs-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "WebAssembly bindings for rubberbandrs browser time-stretch and pitch-shift playground"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rubberbandrs-core.workspace = true
+wasm-bindgen = "=0.2.131"

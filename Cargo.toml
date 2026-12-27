@@ -5,6 +5,7 @@ members = [
     "crates/rubberbandrs-core",
     "crates/rubberbandrs-capi",
     "crates/rubberbandrs-diff-test",
+    "crates/rubberbandrs-web",
 ]
 
 [workspace.package]

@@ -36,6 +36,6 @@ Legenda:
 
 ## Opsional & Rilis (`crates.io` / `nvm.web.id`)
 
-- [ ] **WASM Time-Stretch & Pitch Playground (`crates/rubberbandrs-web`, `web/`)** : drag audio file, geser tempo & semitone live di browser di `https://nvm.web.id/rubberbandrs/studio/`.
+- [x] **WASM Time-Stretch & Pitch Playground (`crates/rubberbandrs-web`, `web/`)** : drag audio file / built-in demo, geser tempo & semitone live di browser (`rubberbandrs_web_bg.wasm` hanya **74 KB**), dengan dual waveform, playback A/B, dan download WAV. Build via [build_wasm.sh](../scripts/build_wasm.sh).
 - [ ] **CI & rilis lintas platform** : GitHub Actions, `cargo-deny`, biner prebuilt `librubberband.so.2`, publikasi **crates.io**.
 - [ ] **Integrasi ke ekosistem NVM** : halaman `nvm.web.id/rubberbandrs/` dan pembaruan node `flt-rubberband` di `/notes/ffmpeg-rust-rewrite-map/` dari *True Blindspot* ke *NVM Lab Shipped [C-ABI Drop-In]*.

@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>rubberbandrs Studio — Pure-Rust WASM Time-Stretch &amp; Pitch Shift</title>
+<style>
+  :root {
+    --bg: #0b1120;
+    --panel: #111827;
+    --border: #1f2937;
+    --text: #e5e7eb;
+    --muted: #9ca3af;
+    --accent: #38bdf8;
+    --accent2: #34d399;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.5;
+  }
+  .wrap { max-width: 960px; margin: 0 auto; padding: 2rem 1.25rem 3rem; }
+  header { margin-bottom: 1.5rem; }
+  h1 { margin: 0; font-size: 1.75rem; letter-spacing: -0.02em; }
+  .badge {
+    display: inline-block;
+    font-size: 0.75rem;
+    padding: 0.15rem 0.55rem;
+    border-radius: 999px;
+    background: rgba(56, 189, 248, 0.15);
+    color: var(--accent);
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    margin-left: 0.5rem;
+    vertical-align: middle;
+  }
+  p.sub { margin: 0.35rem 0 0; color: var(--muted); font-size: 0.95rem; }
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 1.25rem;
+    margin-bottom: 1rem;
+  }
+  .dropzone {
+    border: 2px dashed #334155;
+    border-radius: 12px;
+    padding: 1.5rem;
+    text-align: center;
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .dropzone.drag { border-color: var(--accent); background: rgba(56, 189, 248, 0.08); }
+  .dropzone input { display: none; }
+  .row { display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center; margin-top: 0.75rem; }
+  .controls {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 1rem;
+  }
+  label.ctrl { display: block; font-size: 0.85rem; color: var(--muted); }
+  label.ctrl strong { color: var(--text); float: right; font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 100%; margin-top: 0.45rem; accent-color: var(--accent); }
+  select, button {
+    background: #1e293b;
+    color: var(--text);
+    border: 1px solid #334155;
+    border-radius: 9px;
+    padding: 0.55rem 0.9rem;
+    font-size: 0.9rem;
+    cursor: pointer;
+  }
+  select { width: 100%; margin-top: 0.35rem; }
+  button.primary {
+    background: var(--accent);
+    color: #082f49;
+    border-color: transparent;
+    font-weight: 600;
+  }
+  button.green {
+    background: var(--accent2);
+    color: #022c22;
+    border-color: transparent;
+    font-weight: 600;
+  }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  canvas {
+    width: 100%;
+    height: 92px;
+    background: #080d19;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    display: block;
+    margin-top: 0.35rem;
+  }
+  .wf-label { font-size: 0.8rem; color: var(--muted); margin-top: 0.65rem; display: flex; justify-content: space-between; }
+  .stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 0.75rem;
+    margin-top: 0.5rem;
+  }
+  .stat { background: #0b1220; border: 1px solid var(--border); border-radius: 10px; padding: 0.65rem 0.85rem; }
+  .stat span { display: block; font-size: 0.75rem; color: var(--muted); }
+  .stat b { font-size: 1.05rem; color: var(--accent); font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>rubberbandrs Studio <span class="badge" id="verBadge">WASM loading...</span></h1>
+    <p class="sub">Pure-Rust STFT phase vocoder (RFFT, laminar phase-locking, formant preservation) running 100% locally in your browser.</p>
+  </header>
+
+  <section class="panel">
+    <div class="dropzone" id="dropzone">
+      <input type="file" id="fileInput" accept="audio/*" />
+      <div id="dropText">Drag &amp; drop an audio file here (WAV, MP3, OGG, FLAC, M4A) — or click to choose</div>
+      <div class="row" style="justify-content:center">
+        <button id="demoBtn" type="button">Load Built-in Demo (Chord + Drums)</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="controls">
+      <label class="ctrl">Tempo <strong id="tempoVal">1.00×</strong>
+        <input type="range" id="tempo" min="0.5" max="2.0" step="0.01" value="1.0" />
+      </label>
+      <label class="ctrl">Pitch Shift <strong id="pitchVal">0.0 st</strong>
+        <input type="range" id="pitch" min="-12" max="12" step="0.5" value="0" />
+      </label>
+      <label class="ctrl">Transients
+        <select id="transients">
+          <option value="0" selected>Crisp</option>
+          <option value="1">Mixed</option>
+          <option value="2">Smooth</option>
+        </select>
+      </label>
+      <label class="ctrl">Phase Mode
+        <select id="phase">
+          <option value="0" selected>Laminar (Identity Locking)</option>
+          <option value="1">Independent</option>
+        </select>
+      </label>
+    </div>
+    <div class="row" style="margin-top:1rem">
+      <label style="display:flex;align-items:center;gap:0.45rem;font-size:0.9rem;cursor:pointer">
+        <input type="checkbox" id="formant" checked /> Preserve Formants (Cepstral Liftering)
+      </label>
+      <button class="primary" id="processBtn" disabled>Process Audio</button>
+      <button id="playOrigBtn" disabled>Play Original</button>
+      <button class="green" id="playProcBtn" disabled>Play Processed</button>
+      <button id="stopBtn" disabled>Stop</button>
+      <button id="dlBtn" disabled>Download WAV</button>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="wf-label"><span>Original Waveform</span><span id="origMeta">—</span></div>
+    <canvas id="origCanvas" width="900" height="92"></canvas>
+    <div class="wf-label"><span>Processed Waveform</span><span id="procMeta">—</span></div>
+    <canvas id="procCanvas" width="900" height="92"></canvas>
+    <div class="stats">
+      <div class="stat"><span>Process Time</span><b id="statMs">—</b></div>
+      <div class="stat"><span>Speed</span><b id="statX">—</b></div>
+      <div class="stat"><span>Original Duration</span><b id="statOrigDur">—</b></div>
+      <div class="stat"><span>Output Duration</span><b id="statOutDur">—</b></div>
+    </div>
+  </section>
+</div>
+
+<script type="module">
+  import init, { version, process_interleaved_f32 } from './pkg/rubberbandrs_web.js';
+
+  const $ = (id) => document.getElementById(id);
+  let audioCtx = null;
+  let origBuffer = null;
+  let procBuffer = null;
+  let activeSource = null;
+
+  function ensureCtx() {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    return audioCtx;
+  }
+
+  function stopPlayback() {
+    if (activeSource) {
+      try { activeSource.stop(); } catch (_) {}
+      activeSource = null;
+    }
+  }
+
+  function playBuffer(buf) {
+    if (!buf) return;
+    stopPlayback();
+    const ctx = ensureCtx();
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    src.start();
+    activeSource = src;
+    src.onended = () => { if (activeSource === src) activeSource = null; };
+  }
+
+  function drawWave(canvas, buf, color) {
+    const ctx = canvas.getContext('2d');
+    const w = canvas.width, h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+    if (!buf) return;
+    const data = buf.getChannelData(0);
+    const step = Math.max(1, Math.floor(data.length / w));
+    const mid = h / 2;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = 0; x < w; x++) {
+      let min = 1, max = -1;
+      const start = x * step;
+      for (let i = 0; i < step && start + i < data.length; i++) {
+        const v = data[start + i];
+        if (v < min) min = v;
+        if (v > max) max = v;
+      }
+      ctx.moveTo(x, mid + min * mid * 0.9);
+      ctx.lineTo(x, mid + max * mid * 0.9);
+    }
+    ctx.stroke();
+  }
+
+  function encodeWav(buf) {
+    const ch = buf.numberOfChannels;
+    const sr = buf.sampleRate;
+    const len = buf.length;
+    const bytes = len * ch * 2;
+    const ab = new ArrayBuffer(44 + bytes);
+    const view = new DataView(ab);
+    const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + bytes, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, ch, true);
+    view.setUint32(24, sr, true);
+    view.setUint32(28, sr * ch * 2, true);
+    view.setUint16(32, ch * 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, bytes, true);
+    let off = 44;
+    const chans = Array.from({ length: ch }, (_, c) => buf.getChannelData(c));
+    for (let i = 0; i < len; i++) {
+      for (let c = 0; c < ch; c++) {
+        const s = Math.max(-1, Math.min(1, chans[c][i]));
+        view.setInt16(off, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+        off += 2;
+      }
+    }
+    return new Blob([ab], { type: 'audio/wav' });
+  }
+
+  function setOriginal(buf, label) {
+    origBuffer = buf;
+    procBuffer = null;
+    $('origMeta').textContent = `${label} · ${buf.sampleRate} Hz · ${buf.numberOfChannels}ch · ${buf.duration.toFixed(2)}s`;
+    $('statOrigDur').textContent = `${buf.duration.toFixed(3)}s`;
+    $('procMeta').textContent = '—';
+    drawWave($('origCanvas'), buf, '#38bdf8');
+    drawWave($('procCanvas'), null, '#34d399');
+    $('processBtn').disabled = false;
+    $('playOrigBtn').disabled = false;
+    $('stopBtn').disabled = false;
+    $('playProcBtn').disabled = true;
+    $('dlBtn').disabled = true;
+  }
+
+  function buildDemoBuffer() {
+    const ctx = ensureCtx();
+    const sr = 44100;
+    const len = sr * 3;
+    const buf = ctx.createBuffer(2, len, sr);
+    const l = buf.getChannelData(0);
+    const r = buf.getChannelData(1);
+    const chord = [261.63, 329.63, 392.00];
+    const hitPeriod = Math.floor(sr / 2);
+    for (let i = 0; i < len; i++) {
+      const t = i / sr;
+      let pad = 0;
+      for (const f of chord) pad += Math.sin(2 * Math.PI * f * t);
+      pad *= 0.14;
+      const dt = (i % hitPeriod) / sr;
+      const env = Math.exp(-dt * 35);
+      const kick = Math.sin(2 * Math.PI * (170 * Math.exp(-dt * 18) + 55) * dt) * env * 0.5;
+      const s = Math.max(-0.98, Math.min(0.98, pad + kick));
+      l[i] = s;
+      r[i] = s;
+    }
+    return buf;
+  }
+
+  async function loadFile(file) {
+    const ctx = ensureCtx();
+    const ab = await file.arrayBuffer();
+    const buf = await ctx.decodeAudioData(ab);
+    setOriginal(buf, file.name);
+  }
+
+  function runProcess() {
+    if (!origBuffer) return;
+    const ctx = ensureCtx();
+    const ch = origBuffer.numberOfChannels;
+    const sr = origBuffer.sampleRate;
+    const frames = origBuffer.length;
+    const interleaved = new Float32Array(frames * ch);
+    const chans = Array.from({ length: ch }, (_, c) => origBuffer.getChannelData(c));
+    for (let f = 0; f < frames; f++) {
+      const base = f * ch;
+      for (let c = 0; c < ch; c++) interleaved[base + c] = chans[c][f];
+    }
+
+    const tempo = parseFloat($('tempo').value);
+    const semitones = parseFloat($('pitch').value);
+    const formant = $('formant').checked;
+    const transients = parseInt($('transients').value, 10);
+    const phase = parseInt($('phase').value, 10);
+
+    const t0 = performance.now();
+    const out = process_interleaved_f32(interleaved, ch, sr, tempo, semitones, formant, transients, phase);
+    const ms = performance.now() - t0;
+
+    const outFrames = Math.floor(out.length / ch);
+    const newBuf = ctx.createBuffer(ch, outFrames, sr);
+    for (let c = 0; c < ch; c++) {
+      const dst = newBuf.getChannelData(c);
+      for (let f = 0; f < outFrames; f++) dst[f] = out[f * ch + c];
+    }
+    procBuffer = newBuf;
+
+    const speed = (origBuffer.duration * 1000) / Math.max(0.1, ms);
+    $('statMs').textContent = `${ms.toFixed(1)} ms`;
+    $('statX').textContent = `${speed.toFixed(1)}× RT`;
+    $('statOutDur').textContent = `${newBuf.duration.toFixed(3)}s`;
+    $('procMeta').textContent = `${sr} Hz · ${ch}ch · ${newBuf.duration.toFixed(2)}s`;
+    drawWave($('procCanvas'), newBuf, '#34d399');
+    $('playProcBtn').disabled = false;
+    $('dlBtn').disabled = false;
+  }
+
+  $('tempo').addEventListener('input', (e) => { $('tempoVal').textContent = `${parseFloat(e.target.value).toFixed(2)}×`; });
+  $('pitch').addEventListener('input', (e) => {
+    const v = parseFloat(e.target.value);
+    $('pitchVal').textContent = `${v >= 0 ? '+' : ''}${v.toFixed(1)} st`;
+  });
+  $('demoBtn').addEventListener('click', (e) => { e.stopPropagation(); setOriginal(buildDemoBuffer(), 'Demo Synth'); });
+  $('dropzone').addEventListener('click', () => $('fileInput').click());
+  $('fileInput').addEventListener('change', (e) => { if (e.target.files[0]) loadFile(e.target.files[0]); });
+  $('dropzone').addEventListener('dragover', (e) => { e.preventDefault(); $('dropzone').classList.add('drag'); });
+  $('dropzone').addEventListener('dragleave', () => $('dropzone').classList.remove('drag'));
+  $('dropzone').addEventListener('drop', (e) => {
+    e.preventDefault();
+    $('dropzone').classList.remove('drag');
+    if (e.dataTransfer.files[0]) loadFile(e.dataTransfer.files[0]);
+  });
+  $('processBtn').addEventListener('click', runProcess);
+  $('playOrigBtn').addEventListener('click', () => playBuffer(origBuffer));
+  $('playProcBtn').addEventListener('click', () => playBuffer(procBuffer));
+  $('stopBtn').addEventListener('click', stopPlayback);
+  $('dlBtn').addEventListener('click', () => {
+    if (!procBuffer) return;
+    const url = URL.createObjectURL(encodeWav(procBuffer));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'rubberbandrs-output.wav';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  });
+
+  await init();
+  $('verBadge').textContent = `WASM v${version()}`;
+</script>
+</body>
+</html>
