@@ -652,6 +652,28 @@ fn main() {
     let (hard_pass, hard_total) = unsafe { run_hardening(&r_lib) };
     println!("\n=== C ABI Hardening Checks: {hard_pass}/{hard_total} PASSED ===");
 
+    // Quantitative formant preservation check (Pearson correlation of 16-band log spectral envelope)
+    let vocal = gen_vocal_like(sr, 180.0, len);
+    let vocal_in = vec![vocal.clone(), vocal.clone()];
+    let (v_pres, _) = unsafe {
+        r_lib.run_case(
+            sr,
+            &vocal_in,
+            OPTION_PROCESS_REALTIME | OPTION_FORMANT_PRESERVED,
+            1.0,
+            1.25992105,
+            1024,
+        )
+    };
+    let (v_shift, _) = unsafe {
+        r_lib.run_case(sr, &vocal_in, OPTION_PROCESS_REALTIME, 1.0, 1.25992105, 1024)
+    };
+    let corr_pres = spectral_envelope_corr(sr, &vocal, &v_pres[0]);
+    let corr_shift = spectral_envelope_corr(sr, &vocal, &v_shift[0]);
+    println!(
+        "\n=== Formant Envelope Correlation (+4st vocal) ===\n  preserved={corr_pres:.3} | shifted={corr_shift:.3}"
+    );
+
     write_reports(&results, &benches, hard_pass, hard_total);
     println!("Reports written to target/diff-report/report.json and target/diff-report/report.html");
 
@@ -659,4 +681,46 @@ fn main() {
     if failed > 0 || hard_pass != hard_total {
         std::process::exit(1);
     }
+}
+
+fn spectral_envelope_corr(sr: u32, a: &[f32], b: &[f32]) -> f64 {
+    let band_env = |sig: &[f32]| -> Vec<f64> {
+        let n = 4096usize;
+        let start = (sig.len() / 2).saturating_sub(n / 2);
+        let take = n.min(sig.len().saturating_sub(start));
+        let win = hann_window(take);
+        let mut buf = vec![Complex::default(); n];
+        for i in 0..take {
+            buf[i] = Complex::new(sig[start + i] as f64 * win[i], 0.0);
+        }
+        FftPlan::new(n).forward(&mut buf);
+        let max_bin = ((5000.0 / sr as f64) * n as f64).round() as usize;
+        let max_bin = max_bin.min(n / 2);
+        let bands = 16usize;
+        let bw = (max_bin / bands).max(1);
+        (0..bands)
+            .map(|bi| {
+                let s = bi * bw;
+                let e = (s + bw).min(max_bin);
+                let energy: f64 = buf[s..e].iter().map(|c| c.re * c.re + c.im * c.im).sum();
+                (energy / (e - s).max(1) as f64).max(1e-12).ln()
+            })
+            .collect()
+    };
+    let ea = band_env(a);
+    let eb = band_env(b);
+    let n = ea.len() as f64;
+    let ma: f64 = ea.iter().sum::<f64>() / n;
+    let mb: f64 = eb.iter().sum::<f64>() / n;
+    let mut num = 0.0;
+    let mut da = 0.0;
+    let mut db = 0.0;
+    for (x, y) in ea.iter().zip(eb.iter()) {
+        let dx = x - ma;
+        let dy = y - mb;
+        num += dx * dy;
+        da += dx * dx;
+        db += dy * dy;
+    }
+    if da * db <= 1e-12 { 0.0 } else { num / (da * db).sqrt() }
 }

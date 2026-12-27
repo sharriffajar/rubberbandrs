@@ -209,9 +209,11 @@ pub struct RubberBandStretcher {
     finished: bool,
     first_frame: bool,
 
-    // Offline study statistics
+    // Offline study statistics & onset map (used in pass 2)
     studied_samples: u64,
     studied_onsets: u64,
+    study_onset_positions: Vec<u64>,
+    study_onset_cursor: usize,
     stretch_calculated: bool,
 }
 
@@ -227,10 +229,11 @@ impl RubberBandStretcher {
         let sr = sample_rate.max(1);
         let ch = channels.max(1);
 
-        let fft_size = match options.window {
-            WindowMode::Short => 1024,
-            WindowMode::Long => 4096,
-            WindowMode::Standard => 2048,
+        let fft_size = match (options.engine, options.window) {
+            (_, WindowMode::Short) => 1024,
+            (_, WindowMode::Long) => 4096,
+            (crate::options::EngineMode::Finer, WindowMode::Standard) => 4096,
+            (crate::options::EngineMode::Faster, WindowMode::Standard) => 2048,
         };
         let syn_hop = fft_size / 4; // 75% overlap for smooth phase vocoder OLA
 
@@ -293,6 +296,8 @@ impl RubberBandStretcher {
             first_frame: true,
             studied_samples: 0,
             studied_onsets: 0,
+            study_onset_positions: Vec::new(),
+            study_onset_cursor: 0,
             stretch_calculated: false,
         }
     }
@@ -308,6 +313,8 @@ impl RubberBandStretcher {
         self.first_frame = true;
         self.studied_samples = 0;
         self.studied_onsets = 0;
+        self.study_onset_positions.clear();
+        self.study_onset_cursor = 0;
         self.stretch_calculated = false;
     }
 
@@ -439,14 +446,16 @@ impl RubberBandStretcher {
     }
 
     /// Pass 1 (offline): analyze input energy/onsets without emitting audio.
+    /// Records onset sample positions so pass 2 (`process`) places phase resets crisply.
     pub fn study(&mut self, input: &[&[f32]], samples: usize, _final_block: bool) {
         if samples == 0 || input.is_empty() {
             return;
         }
         let ch_count = input.len().min(self.channels);
+        let base_sample = self.studied_samples;
         self.studied_samples = self.studied_samples.saturating_add(samples as u64);
 
-        // Simple energy-delta onset counter for offline diagnostics
+        // Energy-delta onset detector building the pass-1 onset map
         let mut prev_e = 0.0f64;
         let hop = self.syn_hop.max(1);
         let mut pos = 0usize;
@@ -464,10 +473,18 @@ impl RubberBandStretcher {
             }
             if prev_e > 1e-6 && e > prev_e * 3.5 {
                 self.studied_onsets = self.studied_onsets.saturating_add(1);
+                if self.study_onset_positions.len() < 100_000 {
+                    self.study_onset_positions.push(base_sample + pos as u64);
+                }
             }
             prev_e = e;
             pos += hop;
         }
+    }
+
+    #[inline]
+    pub fn studied_onset_count(&self) -> u64 {
+        self.studied_onsets
     }
 
     /// Returns the number of output samples currently available to retrieve,
@@ -632,6 +649,24 @@ impl RubberBandStretcher {
         let min_required = if flush { fft_size } else { fft_size + 1 };
 
         while self.state[0].in_fifo.len() >= min_required {
+            // Check pass-1 offline onset map if available
+            let cur_in_pos = self.total_input_samples.saturating_sub(self.state[0].in_fifo.len() as u64);
+            let mut study_onset = false;
+            if self.options.process == ProcessMode::Offline {
+                let window_end = cur_in_pos + self.syn_hop as u64;
+                while self.study_onset_cursor < self.study_onset_positions.len()
+                    && self.study_onset_positions[self.study_onset_cursor] < cur_in_pos
+                {
+                    self.study_onset_cursor += 1;
+                }
+                if self.study_onset_cursor < self.study_onset_positions.len()
+                    && self.study_onset_positions[self.study_onset_cursor] <= window_end
+                {
+                    study_onset = true;
+                    self.study_onset_cursor += 1;
+                }
+            }
+
             // Determine analysis hop for this frame
             let ana_hop = if self.first_frame {
                 0usize
@@ -643,7 +678,7 @@ impl RubberBandStretcher {
             };
 
             let expected_advance = (ana_hop as f64) * bin_omega;
-            let mut shared_onset = false;
+            let mut shared_onset = study_onset;
 
             // Step 1: Forward RFFT & onset detection for every channel
             for ch_state in &mut self.state {
@@ -706,9 +741,11 @@ impl RubberBandStretcher {
                 ch_state.prev_flux = ch_state.prev_flux * 0.7 + flux * 0.3;
             }
 
-            // Step 2: Phase propagation, identity locking, formant preservation, IFFT, OLA
+            // Step 2: Phase propagation, identity locking, smoothing, formant preservation, IFFT, OLA
+            let smoothing_on = self.options.smoothing;
             for ch_state in &mut self.state {
                 let is_reset = self.first_frame
+                    || study_onset
                     || (self.options.channels_together && shared_onset)
                     || (!self.options.channels_together && ch_state.frames_since_onset == 0);
 
@@ -809,15 +846,20 @@ impl RubberBandStretcher {
                     }
                 }
 
-                // Copy magnitudes & apply optional cepstral formant preservation
-                ch_state.out_mag.copy_from_slice(&ch_state.ana_mag);
+                // Copy magnitudes (with optional spectral smoothing) & cepstral formant preservation
+                if smoothing_on && !is_reset {
+                    for k in 0..bins {
+                        ch_state.out_mag[k] = 0.72 * ch_state.ana_mag[k] + 0.28 * ch_state.prev_mag[k];
+                    }
+                } else {
+                    ch_state.out_mag.copy_from_slice(&ch_state.ana_mag);
+                }
                 if preserve_formants {
                     apply_formant_preservation(
                         &self.rfft,
                         &mut ch_state.cep_spec,
                         &mut ch_state.cep_time,
                         &mut ch_state.rfft_scratch,
-                        &ch_state.ana_mag,
                         &mut ch_state.out_mag,
                         &mut ch_state.env_orig,
                         lifter_cutoff,
@@ -834,7 +876,7 @@ impl RubberBandStretcher {
                     && self.options.phase == PhaseMode::Laminar
                     && !ch_state.peaks.is_empty();
                 if used_cartesian_laminar {
-                    if preserve_formants {
+                    if preserve_formants || smoothing_on {
                         for k in 0..bins {
                             let scale = if ch_state.ana_mag[k] > 1e-12 {
                                 ch_state.out_mag[k] / ch_state.ana_mag[k]
@@ -947,14 +989,13 @@ impl RubberBandStretcher {
     }
 }
 
-/// Cepstral liftering spectral envelope preservation using RFFT (zero-allocation).
+/// Cepstral liftering spectral envelope preservation using RFFT (zero-allocation, in-place).
 #[allow(clippy::too_many_arguments)]
 fn apply_formant_preservation(
     rfft: &RealFftPlan,
     cep_spec: &mut [Complex],
     cep_time: &mut [f64],
     scratch: &mut [Complex],
-    ana_mag: &[f64],
     out_mag: &mut [f64],
     env_orig: &mut [f64],
     cutoff: usize,
@@ -965,7 +1006,7 @@ fn apply_formant_preservation(
 
     // Real log-magnitude spectrum (positive half)
     for k in 0..bins {
-        let lm = ana_mag[k].max(1e-6).ln();
+        let lm = out_mag[k].max(1e-6).ln();
         cep_spec[k] = Complex::new(lm, 0.0);
     }
 
@@ -999,7 +1040,7 @@ fn apply_formant_preservation(
         let frac = src_bin - (b0 as f64);
         let target_env = env_orig[b0] + (env_orig[b1] - env_orig[b0]) * frac;
         let gain = (target_env - env_orig[k]).clamp(-2.0, 2.0).exp(); // +/- ~17 dB cap
-        out_mag[k] = ana_mag[k] * gain;
+        out_mag[k] *= gain;
     }
 }
 
@@ -1173,5 +1214,25 @@ mod tests {
         }
         assert!(!out.is_empty());
         assert!(out.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn engine_finer_r3_and_smoothing_mode() {
+        let sr = 44100;
+        let len = 22050;
+        let sig = [sine_wave(sr, 440.0, len)];
+        let opts = StretcherOptions::from_bits(
+            crate::options::OPTION_PROCESS_OFFLINE
+                | crate::options::OPTION_ENGINE_FINER
+                | crate::options::OPTION_SMOOTHING_ON,
+        );
+        let mut st = RubberBandStretcher::new(sr, 1, opts, 1.25, 1.0);
+        assert_eq!(st.engine_version(), 3);
+        st.study(&[&sig[0]], len, true);
+        st.calculate_stretch();
+        let out = run_all(&mut st, &sig, 1024);
+        let expected = (len as f64 * 1.25).round() as isize;
+        assert!((out[0].len() as isize - expected).abs() <= 4);
+        assert!(out[0].iter().all(|v| v.is_finite()));
     }
 }

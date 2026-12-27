@@ -151,6 +151,7 @@
         <input type="checkbox" id="formant" checked /> Preserve Formants (Cepstral Liftering)
       </label>
       <button class="primary" id="processBtn" disabled>Process Audio</button>
+      <button id="liveBtn" disabled>Live Stream</button>
       <button id="playOrigBtn" disabled>Play Original</button>
       <button class="green" id="playProcBtn" disabled>Play Processed</button>
       <button id="stopBtn" disabled>Stop</button>
@@ -173,13 +174,16 @@
 </div>
 
 <script type="module">
-  import init, { version, process_interleaved_f32 } from './pkg/rubberbandrs_web.js';
+  import init, { version, process_interleaved_f32, WasmStretcher } from './pkg/rubberbandrs_web.js';
 
   const $ = (id) => document.getElementById(id);
   let audioCtx = null;
   let origBuffer = null;
   let procBuffer = null;
   let activeSource = null;
+  let liveNode = null;
+  let liveStretcher = null;
+  let livePos = 0;
 
   function ensureCtx() {
     if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
@@ -192,6 +196,61 @@
       try { activeSource.stop(); } catch (_) {}
       activeSource = null;
     }
+    if (liveNode) {
+      try { liveNode.disconnect(); } catch (_) {}
+      liveNode.onaudioprocess = null;
+      liveNode = null;
+    }
+    if (liveStretcher) {
+      try { liveStretcher.free(); } catch (_) {}
+      liveStretcher = null;
+    }
+    $('liveBtn').textContent = 'Live Stream';
+  }
+
+  function startLiveStream() {
+    if (!origBuffer) return;
+    if (liveNode) { stopPlayback(); return; }
+    stopPlayback();
+    const ctx = ensureCtx();
+    const ch = Math.min(2, origBuffer.numberOfChannels);
+    const sr = origBuffer.sampleRate;
+    const tempo = parseFloat($('tempo').value);
+    const semitones = parseFloat($('pitch').value);
+    const formant = $('formant').checked;
+    liveStretcher = new WasmStretcher(sr, ch, 1.0 / tempo, Math.pow(2, semitones / 12), formant);
+    livePos = 0;
+
+    const inChans = Array.from({ length: ch }, (_, c) => origBuffer.getChannelData(c));
+    const bufSize = 2048;
+    const totalLen = origBuffer.length;
+    liveNode = ctx.createScriptProcessor(bufSize, 0, ch);
+    liveNode.onaudioprocess = (e) => {
+      if (!liveStretcher) return;
+      // Feed chunks until at least bufSize output samples are ready (looping demo)
+      let guard = 0;
+      while (liveStretcher.available() < bufSize && guard < 16) {
+        const take = 1024;
+        const inter = new Float32Array(take * ch);
+        for (let f = 0; f < take; f++) {
+          const idx = (livePos + f) % totalLen;
+          for (let c = 0; c < ch; c++) inter[f * ch + c] = inChans[c][idx];
+        }
+        livePos = (livePos + take) % totalLen;
+        liveStretcher.process_interleaved(inter, false);
+        guard++;
+      }
+      const out = liveStretcher.retrieve_interleaved(bufSize);
+      const got = Math.floor(out.length / ch);
+      for (let c = 0; c < ch; c++) {
+        const dst = e.outputBuffer.getChannelData(c);
+        for (let f = 0; f < bufSize; f++) {
+          dst[f] = f < got ? out[f * ch + c] : 0;
+        }
+      }
+    };
+    liveNode.connect(ctx.destination);
+    $('liveBtn').textContent = 'Stop Live';
   }
 
   function playBuffer(buf) {
@@ -273,6 +332,7 @@
     drawWave($('origCanvas'), buf, '#38bdf8');
     drawWave($('procCanvas'), null, '#34d399');
     $('processBtn').disabled = false;
+    $('liveBtn').disabled = false;
     $('playOrigBtn').disabled = false;
     $('stopBtn').disabled = false;
     $('playProcBtn').disabled = true;
@@ -351,11 +411,20 @@
     $('dlBtn').disabled = false;
   }
 
-  $('tempo').addEventListener('input', (e) => { $('tempoVal').textContent = `${parseFloat(e.target.value).toFixed(2)}×`; });
+  $('tempo').addEventListener('input', (e) => {
+    const t = parseFloat(e.target.value);
+    $('tempoVal').textContent = `${t.toFixed(2)}×`;
+    if (liveStretcher) liveStretcher.set_time_ratio(1.0 / t);
+  });
   $('pitch').addEventListener('input', (e) => {
     const v = parseFloat(e.target.value);
     $('pitchVal').textContent = `${v >= 0 ? '+' : ''}${v.toFixed(1)} st`;
+    if (liveStretcher) liveStretcher.set_pitch_scale(Math.pow(2, v / 12));
   });
+  $('formant').addEventListener('change', (e) => {
+    if (liveStretcher) liveStretcher.set_formant_preserved(e.target.checked);
+  });
+  $('liveBtn').addEventListener('click', startLiveStream);
   $('demoBtn').addEventListener('click', (e) => { e.stopPropagation(); setOriginal(buildDemoBuffer(), 'Demo Synth'); });
   $('dropzone').addEventListener('click', () => $('fileInput').click());
   $('fileInput').addEventListener('change', (e) => { if (e.target.files[0]) loadFile(e.target.files[0]); });
